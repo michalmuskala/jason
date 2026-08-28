@@ -47,10 +47,10 @@ defmodule Jason.Decoder do
 
   def parse(data, opts) when is_binary(data) do
     key_decode = key_decode_function(opts)
-    string_decode = string_decode_function(opts)
+    strings = validate_strings_option(opts)
     float_decode = float_decode_function(opts)
-    object_decode = object_decode_function(opts)
-    decode = decode(keys: key_decode, strings: string_decode, objects: object_decode, floats: float_decode)
+    objects = validate_objects_option(opts)
+    decode = decode(keys: key_decode, strings: strings, objects: objects, floats: float_decode)
     try do
       value(data, data, 0, [@terminate], decode)
     catch
@@ -66,14 +66,15 @@ defmodule Jason.Decoder do
 
   defp key_decode_function(%{keys: :atoms}), do: &String.to_atom/1
   defp key_decode_function(%{keys: :atoms!}), do: &String.to_existing_atom/1
-  defp key_decode_function(%{keys: :strings}), do: &(&1)
+  defp key_decode_function(%{keys: :strings}), do: :strings
   defp key_decode_function(%{keys: fun}) when is_function(fun, 1), do: fun
 
-  defp string_decode_function(%{strings: :copy}), do: &:binary.copy/1
-  defp string_decode_function(%{strings: :reference}), do: &(&1)
+  @compile {:inline, validate_strings_option: 1, validate_objects_option: 1}
+  defp validate_strings_option(%{strings: strings}) when strings in [:copy, :reference],
+    do: strings
 
-  defp object_decode_function(%{objects: :maps}), do: &:maps.from_list/1
-  defp object_decode_function(%{objects: :ordered_objects}), do: &Jason.OrderedObject.new(:lists.reverse(&1))
+  defp validate_objects_option(%{objects: objects}) when objects in [:maps, :ordered_objects],
+    do: objects
 
   defp float_decode_function(%{floats: :native}) do
     fn string, token, skip ->
@@ -102,6 +103,17 @@ defmodule Jason.Decoder do
       raise ArgumentError, "decimal library not found, :decimals option not available"
     end
   end
+
+  @compile {:inline, decode_key: 2, decode_string: 2, decode_object: 2}
+  defp decode_key(key, :strings), do: key
+  defp decode_key(key, fun) when is_function(fun, 1), do: fun.(key)
+
+  defp decode_string(string, :reference), do: string
+  defp decode_string(string, :copy), do: :binary.copy(string)
+
+  defp decode_object(pairs, :maps), do: :maps.from_list(pairs)
+  defp decode_object(pairs, :ordered_objects),
+    do: Jason.OrderedObject.new(:lists.reverse(pairs))
 
   defp value(data, original, skip, stack, decode) do
     bytecase data do
@@ -333,16 +345,23 @@ defmodule Jason.Decoder do
       _ in ~c'}', rest ->
         skip = skip + 1
         [key, acc | stack] = stack
-        decode(keys: key_decode) = decode
-        final = [{key_decode.(key), value} | acc]
-        decode(objects: object_decode) = decode
-        continue(rest, original, skip, stack, decode, object_decode.(final))
+        decode(keys: keys) = decode
+        final = [{decode_key(key, keys), value} | acc]
+        decode(objects: objects) = decode
+        continue(rest, original, skip, stack, decode, decode_object(final, objects))
       _ in ~c',', rest ->
-        skip = skip + 1
-        [key, acc | stack] = stack
-        decode(keys: key_decode) = decode
-        acc = [{key_decode.(key), value} | acc]
-        key(rest, original, skip, [acc | stack], decode)
+        case decode do
+          decode(keys: :strings) ->
+            skip = skip + 1
+            [key, acc | stack] = stack
+            key(rest, original, skip, [[{key, value} | acc] | stack], decode)
+
+          decode(keys: keys) ->
+            skip = skip + 1
+            [key, acc | stack] = stack
+            acc = [{decode_key(key, keys), value} | acc]
+            key(rest, original, skip, [acc | stack], decode)
+        end
       _, _rest ->
         error(original, skip)
       <<_::bits>> ->
@@ -357,8 +376,8 @@ defmodule Jason.Decoder do
       _ in ~c'}', rest ->
         case stack do
           [[] | stack] ->
-            decode(objects: object_decode) = decode
-            continue(rest, original, skip + 1, stack, decode, object_decode.([]))
+            decode(objects: objects) = decode
+            continue(rest, original, skip + 1, stack, decode, decode_object([], objects))
           _ ->
             error(original, skip)
         end
@@ -390,8 +409,8 @@ defmodule Jason.Decoder do
   defp string(data, original, skip, stack, decode, len) do
     bytecase data, 128 do
       _ in ~c'"', rest ->
-        decode(strings: string_decode) = decode
-        string = string_decode.(binary_part(original, skip, len))
+        decode(strings: strings) = decode
+        string = decode_string(binary_part(original, skip, len), strings)
         continue(rest, original, skip + len + 1, stack, decode, string)
       _ in ~c'\\', rest ->
         part = binary_part(original, skip, len)
