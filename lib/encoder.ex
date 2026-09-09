@@ -138,7 +138,8 @@ defimpl Jason.Encoder, for: Any do
   end
 
   defp fields_to_encode(struct, opts) do
-    fields = Map.keys(struct)
+    # sort for reproducible builds
+    fields = struct |> Map.keys() |> Enum.sort()
 
     cond do
       only = Keyword.get(opts, :only) ->
