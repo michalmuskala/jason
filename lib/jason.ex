@@ -10,7 +10,7 @@ defmodule Jason do
 
   @type encode_opt :: {:escape, escape} | {:maps, maps} | {:pretty, boolean | Formatter.opts()}
 
-  @type keys :: :atoms | :atoms! | :strings | :copy | (String.t() -> term)
+  @type keys :: :atoms | :atoms! | :strings | (String.t() -> term)
 
   @type strings :: :reference | :copy
 
